@@ -242,7 +242,7 @@ def main():
         # ---- hand over to the fixed evaluator: save the one network that is scored, free the GPU, score it from the file
         saved_dir = job.path("saved"); os.makedirs(saved_dir, exist_ok=True)
         torch.save({"state": {k: v.detach().cpu() for k, v in net.state_dict().items()},
-                    "model_py": open(os.path.join("base", "model.py")).read(), "recipe_py": open(os.path.join("base", "recipe.py")).read(),
+                    "model_py": open(M.__file__).read(), "recipe_py": open(R.__file__).read(),      # the files that were imported: base/ in a search folder, the top of the working copy in a search
                     "meta": {"dataset": name, "seed": int(job.seed), "training": T, "history": hist, "epochs_run": len(hist),
                              "scored_epoch": best["epoch"] if keep_best else len(hist), "stopped_by_rule": bool(stop), "hit_time_cap": bool(capped),
                              "train_seconds": round(train_s, 1), "steps": n_steps}}, saved_dir + "/saved.pt.tmp")
