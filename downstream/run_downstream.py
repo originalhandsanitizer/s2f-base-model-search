@@ -18,7 +18,7 @@ def run_all(predict, atlas, states, in_len, fold="fold0", attribute=None, predic
     t0 = time.time(); res = dict(atlas=atlas, fold=fold, in_len=int(in_len)); took = {}; lap = [t0]
     def mark(k): took[k] = round(time.time() - lap[0], 1); lap[0] = time.time()
     res["variants"] = SV.score_sets(predict, atlas, states, in_len, fold, predict_profile=predict_profile)
-    mark("variants"); res["motifs"] = TS.motif_test(predict, atlas, states, in_len) if os.path.exists(f"{HERE}/fixed/{atlas}.motif.npz") else []
+    mark("variants"); res["motifs"] = TS.motif_test(predict, atlas, states, in_len) if os.path.exists(f"{HERE}/fixed/{atlas}.motif_homer.npz") else []
     mark("motifs"); res["attribution"] = []
     if attribute is not None:
         try: res["attribution"] = TS.attribution_test(attribute, atlas, states, in_len, fold)

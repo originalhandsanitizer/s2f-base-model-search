@@ -29,4 +29,7 @@ search records deposited to CAMEO. It holds code only: no data and no trained we
 
 - Paths in the scripts point to the cluster the work was run on and need to be changed to run elsewhere.
 - The backbones are ports of other groups' published models; credit and licences belong to the original authors
-  (see the references at the top of `trunks.py`). No licence has been chosen for this repository yet.
+  (see the references at the top of `trunks.py`).
+- Licence of the code written for this project: MIT (`LICENSE`).
+- The motif test's expected cell states come from HOMER's known-motif enrichment in each cell state's specific
+  training-fold peaks (`downstream/homer_enrich.py`, `motif_map_from_homer.py`, `motif_state_map_homer.tsv`).

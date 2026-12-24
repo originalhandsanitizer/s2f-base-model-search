@@ -44,18 +44,21 @@ def boot(fn, n, k=200):
 
 
 def motif_test(predict, atlas, states, in_len):
-    """Put the consensus site of a factor into the centre of 200 shuffled backgrounds (both orientations) and take the mean
-    change of the output per state. Score per factor: AUROC of the expected states against all other states, on that change
-    (1 = the expected states rise most, 0.5 = no preference). Also the mean change in expected and in other states."""
-    z = np.load(f"{FIX}/{atlas}.motif.npz"); mm = pd.read_csv(f"{HERE}/motif_state_map.tsv", sep="\t"); mm = mm[mm.atlas == atlas]
+    """Put the most likely sequence of a motif into the centre of 200 shuffled backgrounds (both orientations) and take the
+    mean change of the output per state. Score per motif: AUROC of the expected states against the negative states on that
+    change (1 = the expected states rise most, 0.5 = no preference); states marked ambiguous are left out. Also the mean
+    change in expected and in negative states. Map and motifs (2026-12-24): motif_state_map_homer.tsv, from HOMER's
+    known-motif enrichment in each state's specific training-fold peaks (homer_enrich.py, motif_map_from_homer.py)."""
+    z = np.load(f"{FIX}/{atlas}.motif_homer.npz"); mm = pd.read_csv(f"{HERE}/motif_state_map_homer.tsv", sep="\t", keep_default_na=False); mm = mm[mm.atlas == atlas]
     states = [str(s) for s in states]; bg, _ = crop(z["background"], in_len); y0 = both(predict, bg); out = []
     for r in mm.itertuples():
-        m = z[f"motif_{r.tf}"]; s = in_len // 2 - len(m) // 2; d = 0
+        m = z[f"motif_{r.key}"]; s = in_len // 2 - len(m) // 2; d = 0
         for mo in (m, COMP[m[::-1]]):
             X = bg.copy(); X[:, s:s + len(m)] = mo; d = d + (both(predict, X) - y0).mean(0) / 2
         exp = np.isin(states, r.states.split(";")); assert exp.sum() == len(r.states.split(";"))
-        out.append(dict(tf=r.tf, n_expected_states=int(exp.sum()), auroc=round(float(AUC(exp, d)), 4),
-                        change_expected=round(float(d[exp].mean()), 4), change_other=round(float(d[~exp].mean()), 4)))
+        amb = np.isin(states, r.ambiguous.split(";")) if r.ambiguous else np.zeros(len(states), bool); neg = ~exp & ~amb
+        out.append(dict(tf=r.tf, motif=r.motif, n_expected_states=int(exp.sum()), n_negative_states=int(neg.sum()), auroc=round(float(AUC(exp[exp | neg], d[exp | neg])), 4),
+                        change_expected=round(float(d[exp].mean()), 4), change_other=round(float(d[neg].mean()), 4)))
     return out
 
 

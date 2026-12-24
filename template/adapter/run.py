@@ -23,7 +23,7 @@ mixed precision).
              The design's end_of_epoch rule and keep_best see only this number.
   score      NOT computed here. At the end the one network that is to be scored is written to saved.pt (weights,
              architecture file, training code, settings, seed) and adapter/evaluate.py, the fixed evaluator, is run on
-             that file in a process of its own. It returns deviation r on the 10,000 fixed validation-fold peaks (the
+             that file in a process of its own (after this process has been replaced by a fresh one, so the GPU is free). It returns deviation r on the 10,000 fixed validation-fold peaks (the
              score), the same on training peaks, and the summary of the downstream tests on fold0 (rerun of 2026-12:
              plan 3.8). The test fold (fold1) is not touched during a search.
 A restarted job continues from the checkpoint written after each epoch.
@@ -39,8 +39,47 @@ MAX_PARAMS = int(float(os.environ.get("S2F_MAX_PARAMS") or 0))      # B-line: th
 LIMITS = {"epochs": (1, 2000), "batch_size": (8, 4096)}
 
 
+def finish_stage(job):
+    """Second stage, in a process that has not touched the GPU: run the fixed evaluator on saved.pt and write the result."""
+    P = json.load(open(os.environ["S2F_FINISH"])); started = P["started"]
+    fields = {"diagnostics": {"error": "the run did not finish"}}; score, valid, code = None, False, 1
+    try:
+        import subprocess, numpy as np
+        saved_dir = P["saved_dir"]
+        ev = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluate.py"), saved_dir], capture_output=True, text=True)
+        sys.stdout.write(ev.stdout[-4000:]); sys.stderr.write(ev.stderr[-4000:])
+        if ev.returncode != 0 or not os.path.isfile(saved_dir + "/eval.json"): raise RuntimeError("the fixed evaluator failed: " + ev.stderr.strip().splitlines()[-1][:300] if ev.stderr.strip() else "the fixed evaluator failed")
+        E = json.load(open(saved_dir + "/eval.json"))
+        d, c, trd, trc = E.get("validation_deviation_r"), E.get("validation_cross_peak_r"), E.get("training_deviation_r"), E.get("training_cross_peak_r")
+        fin = lambda v: v is not None and np.isfinite(v)
+        down = {("downstream_" + k): v for k, v in (E.get("downstream_summary") or {}).items() if isinstance(v, (int, float)) and k != "seconds"}
+        down.update({("validation_profile_" + k): v for k, v in (E.get("validation_profile") or {}).items()})    # shown to the agent, not part of the score
+        down.update({("validation_" + k): v for k, v in (E.get("validation_background") or {}).items()})         # peaks and background windows together; shown, not part of the score
+        if os.path.isfile(P["ck_path"]): os.remove(P["ck_path"])             # the resume file is no longer needed; saved.pt is the record
+        done, train_s = P["done"], P["train_s"]
+        score, valid = (d, True) if fin(d) else (None, False)
+        fields = {"diagnostics": {"validation_cross_peak_r": c if fin(c) else None, "training_deviation_r": trd if fin(trd) else None, "training_cross_peak_r": trc if fin(trc) else None, "epochs_run": done, "epochs_asked": P["epochs"],
+                                  **down, "progress_deviation_r_fixed": E.get("progress_deviation_r"), "saved_sha256": E.get("sha256"), "saved_numbers": E.get("saved_numbers"),
+                                  "evaluator_seconds": E.get("seconds"), "downstream_error": E.get("downstream_error"),
+                                  "scored_epoch": P["best_epoch"], "stopped_by_rule": P["stop"], "hit_time_cap": P["capped"],
+                                  "train_seconds": round(train_s, 1), "seconds_per_epoch": round(train_s / max(done, 1), 1),
+                                  "training_minutes": round(train_s / 60, 2), "run_minutes": round((time.time() - started) / 60, 2),
+                                  "steps": P["n_steps"], "final_train_loss": P["last_loss"], "input_length": P["in_len"], "n_states": P["S"],
+                                  "dataset": P["name"], "training": P["T"], "smoke": P["smoke"], "profile_output": P["profile_mode"]},
+                  "parameters": P["n_params"], "resource_used": round(train_s / 60, 2), "epochs_run": done,
+                  "best_epoch": P["best_epoch"], "inference_speed": {"examples_per_s": round(P["n_xb"] / P["fastest"], 1)}, "captured": P["captured"]}
+        code = 0
+    except Exception as exc:
+        traceback.print_exc(); fields = {"diagnostics": {"error": "%s: %s" % (type(exc).__name__, exc)}}
+    finally:
+        fields["diagnostics"]["seconds"] = round(time.time() - started, 2)
+        job.finish(score, valid=valid, **fields); sys.stdout.flush(); sys.stderr.flush()
+    os._exit(code)
+
+
 def main():
     job = evojob.Job(); started = time.time()
+    if os.environ.get("S2F_FINISH"): finish_stage(job)
     smoke = os.environ.get("S2F_SMOKE", "") == "1"
     cap = float(os.environ.get("S2F_TRAIN_CAP") or 0) or float("inf")
     name = (os.environ.get("S2F_DATA") or "").strip()
@@ -219,18 +258,10 @@ def main():
         del X, Y, Cn, xb, tr_t, prof; model.cpu(); net.cpu()
         if ema is not None: ema.cpu()
         torch.cuda.empty_cache()
-        import subprocess
-        ev = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluate.py"), saved_dir], capture_output=True, text=True)
-        sys.stdout.write(ev.stdout[-4000:]); sys.stderr.write(ev.stderr[-4000:])
-        if ev.returncode != 0 or not os.path.isfile(saved_dir + "/eval.json"): raise RuntimeError("the fixed evaluator failed: " + ev.stderr.strip().splitlines()[-1][:300] if ev.stderr.strip() else "the fixed evaluator failed")
-        E = json.load(open(saved_dir + "/eval.json"))
-        d, c, trd, trc = E.get("validation_deviation_r"), E.get("validation_cross_peak_r"), E.get("training_deviation_r"), E.get("training_cross_peak_r")
-        fin = lambda v: v is not None and np.isfinite(v)
-        down = {("downstream_" + k): v for k, v in (E.get("downstream_summary") or {}).items() if isinstance(v, (int, float)) and k != "seconds"}
-        down.update({("validation_profile_" + k): v for k, v in (E.get("validation_profile") or {}).items()})    # shown to the agent, not part of the score
-        down.update({("validation_" + k): v for k, v in (E.get("validation_background") or {}).items()})         # peaks and background windows together; shown, not part of the score
-        if os.path.isfile(ck_path): os.remove(ck_path)                       # the resume file is no longer needed; saved.pt is the record
-        import platform, inspect
+        # ---- the GPU may allow one process only (compute mode Exclusive_Process, seen on the cluster on 2026-12-23): the evaluator
+        # cannot open it while this process holds it. So: write down what the result needs, replace this process by a fresh one
+        # (os.execv ends the GPU use of this one), and let that one run the evaluator and write the result (finish_stage).
+        import platform
         gpu = torch.cuda.get_device_name(0); prec = "bf16 autocast" if amp else "fp32"
         versions = {"numpy": np.__version__}
         try:
@@ -249,18 +280,12 @@ def main():
                                                     "rule": "end_of_epoch of base/recipe.py", "stopped": bool(stop)},
                                  "checkpoint": ("best_validation (progress peaks)" if keep_best else "last") + (", running average of the weights" if ema is not None else ""),
                                  "shuffle": True, "augmentation": "augment of base/recipe.py (stored in the recipe's script)", "init": "random"}}
-        score, valid = (d, True) if fin(d) else (None, False)
-        fields = {"diagnostics": {"validation_cross_peak_r": c if fin(c) else None, "training_deviation_r": trd if fin(trd) else None, "training_cross_peak_r": trc if fin(trc) else None, "epochs_run": done, "epochs_asked": epochs,
-                                  **down, "progress_deviation_r_fixed": E.get("progress_deviation_r"), "saved_sha256": E.get("sha256"), "saved_numbers": E.get("saved_numbers"),
-                                  "evaluator_seconds": E.get("seconds"), "downstream_error": E.get("downstream_error"),
-                                  "scored_epoch": best["epoch"] if keep_best else done, "stopped_by_rule": bool(stop), "hit_time_cap": bool(capped),
-                                  "train_seconds": round(train_s, 1), "seconds_per_epoch": round(train_s / max(done, 1), 1),
-                                  "training_minutes": round(train_s / 60, 2), "run_minutes": round((time.time() - started) / 60, 2),
-                                  "steps": n_steps, "final_train_loss": last_loss, "input_length": in_len, "n_states": int(S),
-                                  "dataset": name, "training": T, "smoke": smoke, "profile_output": profile_mode},
-                  "parameters": n_params, "resource_used": round(train_s / 60, 2), "epochs_run": done,
-                  "best_epoch": best["epoch"] if keep_best else done, "inference_speed": {"examples_per_s": round(n_xb / fastest, 1)}, "captured": captured}
-        code = 0
+        pend = {"saved_dir": saved_dir, "ck_path": ck_path, "started": started, "done": done, "epochs": epochs, "best_epoch": best["epoch"] if keep_best else done,
+                "stop": bool(stop), "capped": bool(capped), "train_s": train_s, "n_steps": n_steps, "last_loss": last_loss, "in_len": in_len, "S": int(S), "name": name,
+                "T": T, "smoke": smoke, "profile_mode": profile_mode, "n_params": n_params, "n_xb": n_xb, "fastest": fastest, "captured": captured}
+        json.dump(pend, open(job.path("pending.json.tmp"), "w")); os.replace(job.path("pending.json.tmp"), job.path("pending.json"))
+        os.environ["S2F_FINISH"] = job.path("pending.json"); sys.stdout.flush(); sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
     except SystemExit:
         raise
     except Exception as exc:
